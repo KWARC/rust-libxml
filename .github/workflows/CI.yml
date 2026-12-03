@@ -57,12 +57,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - name: run tests under valgrind
-        # Memory errors only (invalid reads/writes, uses of freed memory).
-        # Leaks do not fail the job yet: the suite still has definite leaks
-        # (base_tests::create_pi, base_tests::document_can_import_node).
+        # Fail on memory errors (invalid reads/writes, uses of freed memory)
+        # as well as definite and indirect memory leaks.
         run: cargo test
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind -q --error-exitcode=101
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind -q --leak-check=full --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect --error-exitcode=101
 
   test-arm64:
     name: rust-libxml arm64 CI
@@ -103,7 +102,7 @@ jobs:
         env:
           LD_LIBRARY_PATH: /usr/local/lib
       # The last libxml2 before 2.13, which changed what xmlNodeSetContent frees and what xmlNodeSetName renames:
-      # memory errors there fail the job, as on the system libxml2 (test-valgrind).
+      # memory errors and leaks there fail the job, as on the system libxml2 (test-valgrind).
       - name: install valgrind
         if: ${{ matrix.libxml_version == '2.12.9' }}
         run: sudo apt-get install -y valgrind
@@ -112,4 +111,4 @@ jobs:
         run: cargo test
         env:
           LD_LIBRARY_PATH: /usr/local/lib
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind -q --error-exitcode=101
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind -q --leak-check=full --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect --error-exitcode=101

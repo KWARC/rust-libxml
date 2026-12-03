@@ -96,6 +96,9 @@ impl Namespace {
     };
 
     let node_ptr = node.node_ptr_mut()?;
+    if node_ptr.is_null() {
+      return Err(From::from("cannot declare a namespace on a null node"));
+    }
     unsafe {
       let ns = xmlNewNs(
         node_ptr,
