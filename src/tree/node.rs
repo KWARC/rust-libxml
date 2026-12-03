@@ -2101,21 +2101,39 @@ impl Node {
     weak.upgrade().map(Node)
   }
 
-  /// Releases this wrapper as the document at `doc_ptr` is freed, which frees the nodes it owns and their names:
-  /// [`null_out`](Self::null_out), unless its node is an unlinked one the document does not own (whose `doc` is NULL
-  /// or another document's). A rust-owned node is returned instead, for the document to free while it is alive.
+  /// when the inner is null, then nothing to do.
+  /// return Some(node.0.node_ptr) when the node is expected to be released by calling `xmlFreeNode` in rust side,
+  /// otherwise it would be released by its parent doc or other Rc<RefCell<_Node>> themselves
   pub(crate) fn release(&self, doc_ptr: xmlDocPtr) -> Option<xmlNodePtr> {
     let Ok(mut inner) = self.0.try_borrow_mut() else {
       return None;
     };
     let node_ptr = inner.node_ptr;
-    if node_ptr.is_null()
-      || matches!(inner.linkage, Linkage::Unlinked) && xmlGetDoc(node_ptr) != doc_ptr
-    {
+    if node_ptr.is_null() {
+      return None;
+    }
+    let node_doc = xmlGetDoc(node_ptr);
+    if node_doc.is_null() {
+      if Rc::strong_count(&self.0) > 1 {
+        return None;
+      }
+    } else if node_doc != doc_ptr {
       return None;
     }
     inner.node_ptr = ptr::null_mut();
-    matches!(inner.linkage, Linkage::RustOwned).then_some(node_ptr)
+    match inner.linkage {
+      Linkage::RustOwned => xmlGetParent(node_ptr).is_null().then_some(node_ptr),
+      Linkage::Unlinked => {
+        let node_type = NodeType::from_int(xmlGetNodeType(node_ptr));
+        (xmlGetParent(node_ptr).is_null()
+          && node_ptr != doc_ptr as xmlNodePtr
+          && !is_document(&node_type)
+          && !is_declaration(&node_type)
+          && node_type != Some(NodeType::NotationNode))
+        .then_some(node_ptr)
+      }
+      Linkage::Linked => None,
+    }
   }
 
   /// Why `new` may not be linked under this node (`as_child`) or next to it, if it may not: a rust-owned node would be

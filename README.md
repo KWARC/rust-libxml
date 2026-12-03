@@ -12,7 +12,6 @@ The main goal of this project is to benefit from libxml2's maturity and stabilit
 
  * `RoNode`, the read-only handle, is a bare pointer: it is valid while its document is alive and its node is not freed, and a `Namespace` from one must not outlive the document either. Lifetimes are to check both in `0.4` ([#239](https://github.com/KWARC/rust-libxml/pull/239)).
  * Threads: libxml2's global state is not adapted for threads. The thread that owns a document must not modify it while another thread reads it through an `RoNode`.
- * Leaks: a node unlinked and neither linked again nor `set_rust_owned`, and a node made in a `Document` without a libxml2 document, are not freed.
 
 **libxml2**: version 2.9 or later.
 

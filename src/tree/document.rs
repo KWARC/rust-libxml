@@ -322,18 +322,22 @@ pub struct Document(pub(crate) DocumentRef);
 impl Drop for _Document {
   ///Free document when it goes out of scope
   fn drop(&mut self) {
-    // `xmlFreeDoc` frees the document's nodes and their names, in its dictionary, so every wrapper it knows of,
-    // cached or rust-owned, is released first: it reads as `Node::null()` from then on, and a rust-owned node is freed
-    // now, while the document is alive (`xmlFreeNode` reads `node->doc`), after every wrapper into it was nulled.
-    // So must `xmlFreeDtd`.
+    // collect the nodes that cannot be reached by `self.doc_ptr`
     let doc_ptr = self.doc_ptr;
     let mut owned = Vec::new();
-    for (_, node) in self.nodes.drain() {
+    for node in self.nodes.values() {
       owned.extend(node.release(doc_ptr));
     }
-    for (_, weak) in self.rust_owned.drain() {
-      owned.extend(Node::upgrade(&weak).and_then(|node| node.release(doc_ptr)));
+    for weak in self.rust_owned.values() {
+      owned.extend(Node::upgrade(weak).and_then(|node| node.release(doc_ptr)));
     }
+    for &node_ptr in &owned {
+      if xmlGetNodeType(node_ptr) != xmlElementType_XML_DTD_NODE {
+        self.prepare_to_free(node_ptr);
+      }
+    }
+    self.nodes.clear();
+    self.rust_owned.clear();
     for node_ptr in owned {
       if xmlGetNodeType(node_ptr) == xmlElementType_XML_DTD_NODE {
         self.keep_dtd(node_ptr as xmlDtdPtr); // A wrapper never frees a DTD.
@@ -341,6 +345,9 @@ impl Drop for _Document {
         unsafe { xmlFreeNode(node_ptr) };
       }
     }
+
+    // free `self.doc_ptr`, every node, which is linked to `self.doc_ptr`,
+    // is to be freed by `xmlFreeDoc` recursively
     unsafe {
       for dtd in self.removed_dtds.drain(..) {
         // Unless it was linked again, into this document or another, which then frees it.
@@ -543,11 +550,9 @@ impl Document {
       "set_root_element refused: an attribute can only be added to an element"
     );
     if let Some(old_root) = root.link_as_root(self.doc_ptr()) {
-      // libxml2 leaves the root it replaced to the caller, unlinked.
-      let old_root = self.0.borrow().get_cached(old_root);
-      if let Some(old_root) = old_root {
-        old_root.set_unlinked();
-      }
+      // libxml2 unlinks the replaced root without freeing it; ensure it is tracked in `self.nodes` as `Unlinked` so
+      // live `RoNode`s remain valid while the document lives and `_Document::drop` reclaims it.
+      self.register_node(old_root).set_unlinked();
     }
   }
 
@@ -569,31 +574,17 @@ impl Document {
     }
   }
 
-  fn ptr_as_result(&mut self, node_ptr: xmlNodePtr) -> Result<Node, ()> {
-    if node_ptr.is_null() {
-      Err(())
-    } else {
-      let node = self.register_node(node_ptr);
-      Ok(node)
-    }
-  }
-
   /// Import a `Node` from another `Document`
   ///
-  /// The source `node` must be `Unlinked` (detached from its origin
-  /// document tree). Calling on a `Linked` source returns `Err(())`,
-  /// matching the long-standing contract of this method. Calling on a
-  /// `RustOwned` source also returns `Err(())`: the source has been
-  /// claimed by the Rust wrapper and re-linking it would set up a
-  /// double-free. Drop the source's wrapper first if you genuinely
-  /// want to discard it.
+  /// The source `node` must be `Unlinked` (not `Linked` and not `RustOwned`).
+  /// Both the source `node` and the returned copy remain `Unlinked` in their
+  /// respective documents until attached to a tree (or freed when their owning
+  /// `Document` drops / via [`Node::set_rust_owned`]).
   pub fn import_node(&mut self, node: &mut Node) -> Result<Node, ()> {
     if !node.is_unlinked() || node.is_rust_owned() {
       return Err(());
     }
-    let node_ptr = unsafe { xmlDocCopyNode(node.node_ptr(), self.doc_ptr(), 1) };
-    node.set_linked();
-    self.ptr_as_result(node_ptr)
+    self.copy_node(node)
   }
 
   /// Copies `node`, with its attributes and descendants, into this document, and returns the copy
@@ -826,7 +817,7 @@ impl Document {
       if node_ptr.is_null() {
         Err(())
       } else {
-        Ok(self.register_node(node_ptr))
+        Ok(Node::wrap_new(node_ptr, &self.0))
       }
     }
   }
